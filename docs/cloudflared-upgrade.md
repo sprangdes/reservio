@@ -17,27 +17,27 @@
 4. 更新期間暫停 release 部署，避免另一個部署同時重建容器或刪除暫時 replica。
    不要執行 `docker compose down`；它會同時停止原本的服務。
 
-## Windows 正式環境（Docker Compose）：先新增暫時 replica，再更新原容器
+## Windows 正式環境（WSL 原生 Docker）：先新增暫時 replica，再更新原容器
 
-以下命令在 Windows 正式主機的 PowerShell 執行，且僅適用於 Docker Compose 安裝。
-固定 Compose project name，避免誤用舊部署資料卷。
+在 Windows 正式主機 PowerShell 執行 `wsl -d ReservioServer -u root`，進入 Ubuntu 後再執行以下 Bash 命令。
+固定原生 Compose project name 與設定檔，避免誤用 Docker Desktop 舊部署資料卷。
 每個階段確認成功後才進入下一階段；
 若命令失敗，停止後續步驟。
 
 ### 1. 檢查現況並拉取修正版
 
-```powershell
-Set-Location -LiteralPath 'C:\Users\dist6\reservio-migrated-20261222'
-$env:COMPOSE_PROJECT_NAME = 'reservio-migrated-20261222'
-docker compose ps
-docker compose exec cloudflared cloudflared --version
-docker compose pull cloudflared
+```bash
+cd /opt/reservio
+dc=(docker compose -p reservio-native -f docker-compose.yml -f /etc/reservio/compose.native.yml)
+"${dc[@]}" ps
+"${dc[@]}" exec cloudflared cloudflared --version
+"${dc[@]}" pull cloudflared
 ```
 
 ### 2. 啟動暫時 replica
 
-```powershell
-docker compose run -d --no-deps --name reservio-cloudflared-upgrade cloudflared
+```bash
+"${dc[@]}" run -d --no-deps --name reservio-cloudflared-upgrade cloudflared
 docker exec reservio-cloudflared-upgrade cloudflared --version
 docker logs --tail 100 reservio-cloudflared-upgrade
 ```
@@ -52,10 +52,10 @@ docker logs --tail 100 reservio-cloudflared-upgrade
 
 ### 3. 重建原本的 connector
 
-```powershell
-docker compose up -d --no-deps --force-recreate cloudflared
-docker compose exec cloudflared cloudflared --version
-docker compose logs --tail 100 cloudflared
+```bash
+"${dc[@]}" up -d --no-deps --force-recreate cloudflared
+"${dc[@]}" exec cloudflared cloudflared --version
+"${dc[@]}" logs --tail 100 cloudflared
 ```
 
 確認原本 connector 的版本為 `2026.10.3`，已重新連線且 tunnel 為 **Healthy**，
@@ -66,11 +66,11 @@ docker compose logs --tail 100 cloudflared
 
 只有在原本 connector 已恢復且應用驗證成功後才執行：
 
-```powershell
+```bash
 docker stop --time 40 reservio-cloudflared-upgrade
 docker rm reservio-cloudflared-upgrade
-docker compose ps cloudflared
-docker compose exec cloudflared cloudflared --version
+"${dc[@]}" ps cloudflared
+"${dc[@]}" exec cloudflared cloudflared --version
 ```
 
 最後再次確認 dashboard 的 tunnel 為 **Healthy**，所有仍在執行的 connector 都已更新。
@@ -97,27 +97,35 @@ brew services list
 
 ## 部署自動化現況
 
-正式部署主機已遷移至 Windows `DIST0459`，Compose 部署目錄為
-`C:\Users\dist6\reservio-migrated-20261222`，project name 為 `reservio-migrated-20261222`。
-正式 PostgreSQL 資料卷為 `reservio-migrated-20261222_postgres-data`。
-舊 Windows 部署排程 `ReservioDeploy` 已停用；勿啟動舊資料庫、舊 tunnel 或使用舊部署目錄。
-正式環境保留原本的 `.env` 以及 HTTP/2 tunnel 設定。
+正式主機為 Windows `DIST0459`，服務運行在 WSL2 的 Ubuntu 24.04 LTS 發行版 `ReservioServer`。
+原生 Docker Engine 管理 `/opt/reservio`、Compose project `reservio-native`，
+正式 PostgreSQL 資料卷 `reservio-native_postgres-data`。本機覆蓋檔
+`/etc/reservio/compose.native.yml` 取消 PostgreSQL 對主機發布的連接埠。
+正式設定 `.env` 保存在 WSL 正式目錄，不在 CI 來源目錄內。
 
-`.github/workflows/deploy-on-release-tag.yml` 使用 `self-hosted`、`Windows`、`X64`
-標籤，並檢查 runner 名稱必須為 `DIST0459`。Runner 已在 Windows 安裝為服務，
-需保持主機連網、Docker Desktop 運作，且部署帳號可讀取 GitHub repository。
-GitHub Settings → Actions → Runners 可確認 runner 連線狀態。
+Docker Desktop 不再承載正式服務。舊部署目錄已封存至
+`C:\Users\dist6\reservio-desktop-retired-20261222`，舊容器已停止且取消自動重啟，
+舊登入恢復捷徑與 `ReservioDeploy` 排程已停用。切勿啟動舊資料庫或舊 tunnel；
+若需回復，必須先依最新正式資料做完整同步，不能直接用舊資料啟動。
 
-新推送的 `release-vMAJOR.MINOR.PATCH` tag 會自動部署。
-更新 workflow 前已存在的 tag 不會因為重跑舊工作而改用新 workflow。
-驗證 runner 時，使用目前 main 的 **Deploy on Release Tag** 手動入口，
-填入既有 release tag 並開啟 `verify_only`；此模式不切換程式碼、不重建容器。
-正式部署則使用已確認的目標 release tag，僅在確定要部署時關閉 `verify_only`。
+Windows 開機排程 `Reservio WSL Boot Probe` 以非互動工作階段啟動及維持 WSL。
+WSL 的 systemd 啟用 Docker 和 `reservio-native-recovery.service`，
+恢復既有正式容器、等待 PostgreSQL 健康、檢查前後端 API 並啟動 tunnel。
+四個容器亦配置 `restart: unless-stopped`。不要對所有 WSL 發行版執行 `wsl --shutdown`。
 
-部署會讀取原本的 `.env`，切換到指定 tag，拉取 cloudflared 映像並更新相同 Compose project。
-部署前會檢查 Docker、`.env` 與已追蹤檔案是否有未提交修改，失敗即停止。
+GitHub Actions 使用 `self-hosted`、`Windows`、`X64` 標籤，檢查 runner 為 `DIST0459`。
+Windows Runner 透過 `C:\Users\dist6\reservio-ci-source` 抓取指定 release tag，
+再將精確 commit 傳給 WSL 安裝的 `/usr/local/sbin/reservio-native-deploy`，
+由此腳本更新原生 Docker，校驗專案和資料卷，並在部署完成後確認 API。
+Windows CI 來源目錄沒有正式 `.env`。
+
+新推送的 `release-vMAJOR.MINOR.PATCH` tag 會自動部署；既有 tag 重跑舊工作不會採用新版 workflow。
+使用目前 main 的 **Deploy on Release Tag** 手動入口、填入既有 release tag 並啟用 `verify_only`，
+可以驗證 runner 與 WSL 環境而不切換程式碼或重建容器。
+正式部署時才關閉 `verify_only`。
+部署前須確認 Docker、配置及 Git 工作目錄乾淨；失敗即停止。
 自動部署尚未使用暫時 replica，cloudflared 重建時長連線可能中斷。
-需保持新流量持續服務時，仍應依前述 replica 步驟執行。
+需保持新流量持續服務時，仍應依上述 replica 步驟執行。
 `scripts/windows/deploy.ps1` 僅保留為舊部署腳本，不由目前 CI/CD 呼叫。
 
 ## 其他主機與安裝方式
