@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       verify_only:
-        description: Verify Windows runner and deployment environment without deploying
+        description: Verify Windows runner and native WSL production without deploying
         type: boolean
         default: false
 
@@ -24,12 +24,11 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy on Windows
+    name: Deploy on Windows WSL
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 30
     env:
-      DEPLOY_PATH: 'C:\Users\dist6\reservio-migrated-20261222'
-      COMPOSE_PROJECT_NAME: reservio-migrated-20261222
+      SOURCE_PATH: 'C:\Users\dist6\reservio-ci-source'
       DEPLOY_TAG: ${{ inputs.release_tag || github.ref_name }}
 
     defaults:
@@ -37,45 +36,37 @@ jobs:
         shell: powershell
 
     steps:
-      - name: Verify Windows deployment host
+      - name: Verify native WSL deployment host
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_NAME -ne 'DIST0459') { throw 'Unexpected deployment runner.' }
-          if (!(Test-Path -LiteralPath (Join-Path $env:DEPLOY_PATH '.git'))) { throw 'Missing deployment repository.' }
-          if (!(Test-Path -LiteralPath (Join-Path $env:DEPLOY_PATH '.env'))) { throw 'Missing local production configuration.' }
-          Set-Location -LiteralPath $env:DEPLOY_PATH
+          if (!(Test-Path -LiteralPath (Join-Path $env:SOURCE_PATH '.git'))) { throw 'Missing CI source repository.' }
+          if (Test-Path -LiteralPath (Join-Path $env:SOURCE_PATH '.env')) { throw 'Unexpected production configuration in CI source.' }
+          Set-Location -LiteralPath $env:SOURCE_PATH
           git diff --quiet
-          if ($LASTEXITCODE -ne 0) { throw 'Tracked changes in deployment repository.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked changes in source repository.' }
           git diff --cached --quiet
-          if ($LASTEXITCODE -ne 0) { throw 'Staged changes in deployment repository.' }
-          docker info | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'Docker engine unavailable.' }
-          docker compose version
-          if ($LASTEXITCODE -ne 0) { throw 'Docker Compose unavailable.' }
-          docker compose config --quiet
-          if ($LASTEXITCODE -ne 0) { throw 'Invalid Compose configuration.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Staged changes in source repository.' }
+          if ((Get-PSDrive C).Free -lt 10GB) { throw 'Less than 10 GB of physical disk space available.' }
+          $env:WSL_UTF8 = '1'
+          & "$env:WINDIR\System32\wsl.exe" -d ReservioServer -u root --exec /usr/local/sbin/reservio-native-deploy --verify
+          if ($LASTEXITCODE -ne 0) { throw 'Native WSL deployment preflight failed.' }
 
-      - name: Deploy in local repo path (uses local .env)
+      - name: Fetch requested release and deploy inside WSL
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.verify_only }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_NAME -ne 'DIST0459') { throw 'Unexpected deployment runner.' }
           if ($env:DEPLOY_TAG -notmatch '^release-v[0-9]+\.[0-9]+\.[0-9]+$') {
             throw 'Expected a release-vMAJOR.MINOR.PATCH tag.'
           }
-          Set-Location -LiteralPath $env:DEPLOY_PATH
+          Set-Location -LiteralPath $env:SOURCE_PATH
           git fetch --no-tags origin "refs/tags/$env:DEPLOY_TAG"
           if ($LASTEXITCODE -ne 0) { throw 'Release fetch failed.' }
           $revision = (git rev-parse 'FETCH_HEAD^{commit}').Trim()
           if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Invalid release commit.' }
           git checkout --detach $revision
-          if ($LASTEXITCODE -ne 0) { throw 'Release checkout failed.' }
-          docker compose config --quiet
-          if ($LASTEXITCODE -ne 0) { throw 'Invalid release Compose configuration.' }
-          docker compose pull cloudflared
-          if ($LASTEXITCODE -ne 0) { throw 'Tunnel image pull failed.' }
-          docker compose up -d --build --remove-orphans --wait --wait-timeout 180
-          if ($LASTEXITCODE -ne 0) { throw 'Deployment failed.' }
-          docker compose ps
-          if ($LASTEXITCODE -ne 0) { throw 'Container status failed.' }
-          docker compose exec -T cloudflared cloudflared --version
-          if ($LASTEXITCODE -ne 0) { throw 'Tunnel verification failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Release source checkout failed.' }
+          $env:WSL_UTF8 = '1'
+          & "$env:WINDIR\System32\wsl.exe" -d ReservioServer -u root --exec /usr/local/sbin/reservio-native-deploy $revision
+          if ($LASTEXITCODE -ne 0) { throw 'Native WSL deployment failed.' }
