@@ -10,6 +10,10 @@ on:
         description: Existing release-v tag to deploy
         required: true
         type: string
+      verify_only:
+        description: Verify Windows runner and deployment environment without deploying
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,47 +24,58 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy on MacBook Air
-    runs-on: [self-hosted, macOS, reservio-air-deploy]
+    name: Deploy on Windows
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 30
     env:
-      DEPLOY_PATH: /Users/machi/reservio-prod
+      DEPLOY_PATH: 'C:\Users\dist6\reservio-migrated-20261222'
+      COMPOSE_PROJECT_NAME: reservio-migrated-20261222
       DEPLOY_TAG: ${{ inputs.release_tag || github.ref_name }}
 
     defaults:
       run:
-        shell: bash
+        shell: powershell
 
     steps:
-      - name: Deploy in local repo path (uses local .env)
+      - name: Verify Windows deployment host
         run: |
-          set -euo pipefail
-          export PATH="/Applications/Docker.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-          [[ "$DEPLOY_TAG" =~ ^release-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo 'Expected a release-vMAJOR.MINOR.PATCH tag.' >&2
-            exit 1
-          }
-          test -d "$DEPLOY_PATH/.git"
-          test -f "$DEPLOY_PATH/.env"
-          cd "$DEPLOY_PATH"
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_NAME -ne 'DIST0459') { throw 'Unexpected deployment runner.' }
+          if (!(Test-Path -LiteralPath (Join-Path $env:DEPLOY_PATH '.git'))) { throw 'Missing deployment repository.' }
+          if (!(Test-Path -LiteralPath (Join-Path $env:DEPLOY_PATH '.env'))) { throw 'Missing local production configuration.' }
+          Set-Location -LiteralPath $env:DEPLOY_PATH
           git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked changes in deployment repository.' }
           git diff --cached --quiet
-          docker info > /dev/null
+          if ($LASTEXITCODE -ne 0) { throw 'Staged changes in deployment repository.' }
+          docker info | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Docker engine unavailable.' }
           docker compose version
-
-          # Fetch only the requested tag; preserve existing local release tags.
-          git fetch --no-tags origin "refs/tags/$DEPLOY_TAG"
-          revision="$(git rev-parse 'FETCH_HEAD^{commit}')"
-          git checkout --detach "$revision"
+          if ($LASTEXITCODE -ne 0) { throw 'Docker Compose unavailable.' }
           docker compose config --quiet
-          docker compose pull cloudflared
-          docker compose up -d --build --remove-orphans --wait --wait-timeout 180
-          docker compose ps
-          docker compose exec -T cloudflared cloudflared --version
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid Compose configuration.' }
 
-      - name: Show recent backend/cloudflared logs
-        if: always()
+      - name: Deploy in local repo path (uses local .env)
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.verify_only }}
         run: |
-          export PATH="/Applications/Docker.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-          cd "$DEPLOY_PATH"
-          docker compose logs --tail=120 backend cloudflared
+          $ErrorActionPreference = 'Stop'
+          if ($env:DEPLOY_TAG -notmatch '^release-v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Expected a release-vMAJOR.MINOR.PATCH tag.'
+          }
+          Set-Location -LiteralPath $env:DEPLOY_PATH
+          git fetch --no-tags origin "refs/tags/$env:DEPLOY_TAG"
+          if ($LASTEXITCODE -ne 0) { throw 'Release fetch failed.' }
+          $revision = (git rev-parse 'FETCH_HEAD^{commit}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Invalid release commit.' }
+          git checkout --detach $revision
+          if ($LASTEXITCODE -ne 0) { throw 'Release checkout failed.' }
+          docker compose config --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid release Compose configuration.' }
+          docker compose pull cloudflared
+          if ($LASTEXITCODE -ne 0) { throw 'Tunnel image pull failed.' }
+          docker compose up -d --build --remove-orphans --wait --wait-timeout 180
+          if ($LASTEXITCODE -ne 0) { throw 'Deployment failed.' }
+          docker compose ps
+          if ($LASTEXITCODE -ne 0) { throw 'Container status failed.' }
+          docker compose exec -T cloudflared cloudflared --version
+          if ($LASTEXITCODE -ne 0) { throw 'Tunnel verification failed.' }
