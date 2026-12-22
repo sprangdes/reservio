@@ -17,18 +17,18 @@
 4. 更新期間暫停 release 部署，避免另一個部署同時重建容器或刪除暫時 replica。
    不要執行 `docker compose down`；它會同時停止原本的服務。
 
-## MacBook Air 正式環境（Docker Compose）：先新增暫時 replica，再更新原容器
+## Windows 正式環境（Docker Compose）：先新增暫時 replica，再更新原容器
 
-以下命令在 MacBook Air 的 Terminal 執行，且僅適用於 Docker Compose 安裝。
-先切換至該主機上包含 `docker-compose.yml` 與正式環境 `.env` 的實際專案目錄。
+以下命令在 Windows 正式主機的 PowerShell 執行，且僅適用於 Docker Compose 安裝。
+固定 Compose project name，避免誤用舊部署資料卷。
 每個階段確認成功後才進入下一階段；
 若命令失敗，停止後續步驟。
 
 ### 1. 檢查現況並拉取修正版
 
-```bash
-# 將下列路徑替換為 MacBook Air 上的實際部署目錄。
-cd "/path/to/reservio"
+```powershell
+Set-Location -LiteralPath 'C:\Users\dist6\reservio-migrated-20261222'
+$env:COMPOSE_PROJECT_NAME = 'reservio-migrated-20261222'
 docker compose ps
 docker compose exec cloudflared cloudflared --version
 docker compose pull cloudflared
@@ -36,7 +36,7 @@ docker compose pull cloudflared
 
 ### 2. 啟動暫時 replica
 
-```bash
+```powershell
 docker compose run -d --no-deps --name reservio-cloudflared-upgrade cloudflared
 docker exec reservio-cloudflared-upgrade cloudflared --version
 docker logs --tail 100 reservio-cloudflared-upgrade
@@ -52,7 +52,7 @@ docker logs --tail 100 reservio-cloudflared-upgrade
 
 ### 3. 重建原本的 connector
 
-```bash
+```powershell
 docker compose up -d --no-deps --force-recreate cloudflared
 docker compose exec cloudflared cloudflared --version
 docker compose logs --tail 100 cloudflared
@@ -66,7 +66,7 @@ docker compose logs --tail 100 cloudflared
 
 只有在原本 connector 已恢復且應用驗證成功後才執行：
 
-```bash
+```powershell
 docker stop --time 40 reservio-cloudflared-upgrade
 docker rm reservio-cloudflared-upgrade
 docker compose ps cloudflared
@@ -77,7 +77,7 @@ docker compose exec cloudflared cloudflared --version
 在同一台 Docker 主機上的暫時 replica 可維持更新時的新流量，但無法防護主機故障。
 舊 connector 上的 WebSocket、SSH 等長連線仍可能中斷，需要客戶端重新連線。
 
-## MacBook Air 使用原生 cloudflared 時
+## 其他 macOS 主機使用原生 cloudflared 時（非正式部署環境）
 
 先在 Terminal 確認執行版本與安裝來源：
 
@@ -97,35 +97,28 @@ brew services list
 
 ## 部署自動化現況
 
-正式部署主機為 `machi@JMac.local`，Compose 部署目錄為
-`/Users/machi/reservio-prod`。`.github/workflows/deploy-on-release-tag.yml`
-使用 `self-hosted`、`macOS`、`reservio-air-deploy` 三個標籤選取 Air 的 runner。
-Air 的 `.env` 使用 `CLOUDFLARE_TUNNEL_PROTOCOL=http2`，保留原本的 HTTP/2 連線設定。
-其他主機未設定此變數時預設使用 `auto`。
-此 runner 必須先在 Air 註冊並啟動；單純修改 workflow 不會自動安裝 runner。
+正式部署主機已遷移至 Windows `DIST0459`，Compose 部署目錄為
+`C:\Users\dist6\reservio-migrated-20261222`，project name 為 `reservio-migrated-20261222`。
+正式 PostgreSQL 資料卷為 `reservio-migrated-20261222_postgres-data`。
+舊 Windows 部署排程 `ReservioDeploy` 已停用；勿啟動舊資料庫、舊 tunnel 或使用舊部署目錄。
+正式環境保留原本的 `.env` 以及 HTTP/2 tunnel 設定。
 
-在 GitHub repository 的 Settings → Actions → Runners → New self-hosted runner，
-選擇 macOS 與 Air 的實際架構，於 Air 執行畫面上的下載與設定命令。
-設定 runner 時新增自訂標籤 `reservio-air-deploy`。
-runner 目錄必須與 `/Users/machi/reservio-prod` 分開，例如 `~/actions-runner-reservio`。
-在 runner 目錄執行 `./svc.sh install` 與 `./svc.sh start`，並確認 GitHub 顯示 Online。
-runner 使用 `machi` 帳號執行，須能在部署目錄執行 `git fetch origin`，且 Docker Desktop 正在運作。
-Air 需要保持開機、登入與連網，並避免閒置睡眠，runner 才能持續接收部署工作。
+`.github/workflows/deploy-on-release-tag.yml` 使用 `self-hosted`、`Windows`、`X64`
+標籤，並檢查 runner 名稱必須為 `DIST0459`。Runner 已在 Windows 安裝為服務，
+需保持主機連網、Docker Desktop 運作，且部署帳號可讀取 GitHub repository。
+GitHub Settings → Actions → Runners 可確認 runner 連線狀態。
 
 新推送的 `release-vMAJOR.MINOR.PATCH` tag 會自動部署。
-更新 workflow 前已存在的 tag 不會因為重跑舊工作而改用新 workflow；
-應改用目前 main 的手動入口，例如：
+更新 workflow 前已存在的 tag 不會因為重跑舊工作而改用新 workflow。
+驗證 runner 時，使用目前 main 的 **Deploy on Release Tag** 手動入口，
+填入既有 release tag 並開啟 `verify_only`；此模式不切換程式碼、不重建容器。
+正式部署則使用已確認的目標 release tag，僅在確定要部署時關閉 `verify_only`。
 
-```bash
-gh workflow run deploy-on-release-tag.yml --repo sprangdes/reservio \
-  --ref main -f release_tag=release-v2.0.6
-```
-
-部署會讀取原本的 `.env`，切換到指定 tag，拉取 cloudflared 映像並更新 Compose 服務。
+部署會讀取原本的 `.env`，切換到指定 tag，拉取 cloudflared 映像並更新相同 Compose project。
 部署前會檢查 Docker、`.env` 與已追蹤檔案是否有未提交修改，失敗即停止。
 自動部署尚未使用暫時 replica，cloudflared 重建時長連線可能中斷。
 需保持新流量持續服務時，仍應依前述 replica 步驟執行。
-`scripts/windows/deploy.ps1` 僅保留為舊 Windows 部署腳本，不再由 CI/CD 呼叫。
+`scripts/windows/deploy.ps1` 僅保留為舊部署腳本，不由目前 CI/CD 呼叫。
 
 ## 其他主機與安裝方式
 
