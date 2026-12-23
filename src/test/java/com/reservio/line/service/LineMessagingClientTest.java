@@ -94,23 +94,41 @@ class LineMessagingClientTest {
     }
 
     @Test
-    void sendsUriButtonAsLineButtonsTemplate() {
+    void sendsUriButtonAsBookingFlex() {
         ClientFixture fixture = fixture();
         fixture.server.expect(once(), requestTo("https://api.line.me/v2/bot/message/reply"))
+                .andExpect(request -> {
+                    String directory = System.getProperty("reservio.preview.dir");
+                    if (directory != null) {
+                        var body = ((org.springframework.mock.http.client.MockClientHttpRequest) request).getBodyAsString();
+                        var message = new ObjectMapper().readTree(body).path("messages").get(0);
+                        var path = java.nio.file.Files.createDirectories(java.nio.file.Path.of(directory))
+                                .resolve("line-account-link.json");
+                        new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(path.toFile(), message);
+                    }
+                })
                 .andExpect(content().json("""
                         {
                           "replyToken": "reply-token",
                           "messages": [{
-                            "type": "template",
+                            "type": "flex",
                             "altText": "預約已送出",
-                            "template": {
-                              "type": "buttons",
-                              "text": "預約已送出",
-                              "actions": [{
-                                "type": "uri",
-                                "label": "綁定 Reservio 帳號",
-                                "uri": "https://www.reserv-io.com/line/account-link?request=token"
-                              }]
+                            "contents": {
+                              "type": "bubble",
+                              "body": {
+                                "type": "box",
+                                "layout": "vertical",
+                                "backgroundColor": "#FFFEFD",
+                                "contents": [
+                                  {"type": "text", "text": "預約已送出", "wrap": true},
+                                  {"type": "button", "style": "primary", "color": "#004C37",
+                                   "action": {
+                                     "type": "uri",
+                                     "label": "綁定 Reservio 帳號",
+                                     "uri": "https://www.reserv-io.com/line/account-link?request=token"
+                                   }}
+                                ]
+                              }
                             }
                           }]
                         }

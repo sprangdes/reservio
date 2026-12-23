@@ -145,7 +145,7 @@ class LineReservationConversationTest {
     }
 
     @Test
-    void serviceFlexKeepsOptionsSecondaryAndColorsCancelRed() {
+    void serviceFlexKeepsOptionsSecondaryAndColorsCancelRed() throws Exception {
         LineConversation existing = conversation(LineConversationState.IDLE);
         when(conversationRepo.findByBusinessIdAndLineUserId(8L, "line-user"))
                 .thenReturn(Optional.of(existing));
@@ -153,13 +153,28 @@ class LineReservationConversationTest {
 
         LineReplyMessage reply = conversationService.handle(channel, "line-user", "立即預約");
 
+        writePreview("line-service", reply);
         assertThat(buttonFor(reply, "reservio.action=select_service&serviceItemId=20"))
-                .containsEntry("style", "secondary")
-                .doesNotContainKey("color");
+                .containsEntry("type", "box")
+                .containsEntry("borderColor", "#D9D5CE");
         assertThat(buttonFor(reply, "reservio.action=cancel"))
-                .containsEntry("style", "primary")
+                .containsEntry("style", "link")
                 .containsEntry("height", "sm")
-                .containsEntry("color", "#9A5F5F");
+                .containsEntry("color", "#B43C34");
+    }
+
+    @Test
+    void longServiceNamesWrapAndKeepValidPostbackLabels() {
+        String name = "新".repeat(39) + "🌱特別服務";
+        haircut.setName(name);
+        when(serviceItemRepo.findAllByBusinessIdAndActiveTrue(8L)).thenReturn(List.of(haircut));
+
+        LineReplyMessage reply = conversationService.handle(channel, "line-user", "立即預約");
+        Map<String, Object> option = buttonFor(reply, "reservio.action=select_service&serviceItemId=20");
+        assertThat(option.get("action")).isEqualTo(Map.of(
+                "type", "postback", "label", "新".repeat(39),
+                "data", "reservio.action=select_service&serviceItemId=20", "displayText", name));
+        assertThat(option.get("contents").toString()).contains(name, "wrap=true");
     }
 
     @Test
@@ -252,11 +267,11 @@ class LineReservationConversationTest {
                 .containsEntry("adjustMode", "shrink-to-fit");
 
         assertThat(cellLabel(dateCellFor(bubble, "1")))
-                .containsEntry("size", "md")
+                .doesNotContainKey("size")
                 .containsEntry("scaling", true)
                 .containsEntry("adjustMode", "shrink-to-fit");
         assertThat(cellLabel(dateCellFor(bubble, "10")))
-                .containsEntry("size", "md")
+                .doesNotContainKey("size")
                 .containsEntry("scaling", true)
                 .containsEntry("adjustMode", "shrink-to-fit");
     }
@@ -269,6 +284,7 @@ class LineReservationConversationTest {
                 .thenReturn(List.of(new TimeSlotResponse("10:00", true)));
 
         LineReplyMessage reply = calendarReply(Instant.parse("2026-01-31T16:00:00Z"));
+        writePreview("line-calendar", reply);
         Map<String, Object> cell = dateCellFor(calendarBubbles(reply).get(0), "10");
         Map<String, Object> action = (Map<String, Object>) cell.get("action");
         ObjectMapper objectMapper = new ObjectMapper();
@@ -278,14 +294,27 @@ class LineReservationConversationTest {
                 .containsEntry("label", "10")
                 .containsEntry("data", "reservio.action=select_date&date=2026-02-10")
                 .containsEntry("displayText", "2026-02-10");
-        assertThat(objectMapper.writeValueAsBytes(reply.flexContents()))
-                .hasSizeLessThan(50 * 1024);
+        assertThat(objectMapper.writeValueAsBytes(reply.flexContents()).length).isLessThan(50_000);
         Files.createDirectories(Path.of("target"));
         Files.writeString(
                 Path.of("target/mac-6-calendar-flex.json"),
                 objectMapper.writerWithDefaultPrettyPrinter()
                         .writeValueAsString(reply.flexContents())
         );
+    }
+
+    @Test
+    void calendarFitsWhenAllNinetyThreeDaysAreSelectable() throws Exception {
+        when(reservationTimeService.isBusinessOpen(any(LocalDate.class), eq(8L))).thenReturn(true);
+        when(reservationTimeService.getTimeSlotsForDate(any(LocalDate.class), eq(60), eq(8L)))
+                .thenReturn(List.of(new TimeSlotResponse("10:00", true)));
+
+        LineReplyMessage reply = calendarReply(Instant.parse("2026-06-30T16:00:00Z"));
+
+        byte[] payload = new ObjectMapper().writeValueAsBytes(reply.flexContents());
+        assertThat(new String(payload, java.nio.charset.StandardCharsets.UTF_8)
+                .split("reservio.action=select_date&date=", -1)).hasSize(94);
+        assertThat(payload.length).isLessThan(50_000);
     }
 
     @Test
@@ -317,7 +346,7 @@ class LineReservationConversationTest {
     }
 
     @Test
-    void datePostbackStoresDateAndReturnsTimeFlex() {
+    void datePostbackStoresDateAndReturnsTimeFlex() throws Exception {
         LineConversation existing = conversation(LineConversationState.ENTERING_DATE);
         existing.setServiceItemId(20L);
         LocalDate date = LocalDate.of(2026, Month.JUNE, 29);
@@ -327,7 +356,10 @@ class LineReservationConversationTest {
         when(reservationTimeService.getTimeSlotsForDate(date, 60, 8L))
                 .thenReturn(List.of(
                         new TimeSlotResponse("10:00", true),
-                        new TimeSlotResponse("10:30", false)
+                        new TimeSlotResponse("10:30", false),
+                        new TimeSlotResponse("11:00", true),
+                        new TimeSlotResponse("14:30", true),
+                        new TimeSlotResponse("15:00", true)
                 ));
 
         LineReplyMessage reply = conversationService.handlePostback(
@@ -338,6 +370,7 @@ class LineReservationConversationTest {
 
         assertThat(existing.getState()).isEqualTo(LineConversationState.SELECTING_TIME);
         assertThat(existing.getReservationDate()).isEqualTo(date);
+        writePreview("line-time", reply);
         assertThat(reply.text()).isEqualTo("請選擇可預約時段。");
         assertThat(reply.flexContents().toString())
                 .contains("10:00", "reservio.action=select_time&time=10:00")
@@ -370,7 +403,7 @@ class LineReservationConversationTest {
         LineConversation existing = conversation(LineConversationState.ENTERING_DATE);
         existing.setServiceItemId(20L);
         LocalDate date = LocalDate.of(2026, Month.JUNE, 29);
-        List<TimeSlotResponse> slots = IntStream.range(0, 15)
+        List<TimeSlotResponse> slots = IntStream.range(0, 25)
                 .mapToObj(index -> new TimeSlotResponse(
                         LocalTime.of(9, 0).plusMinutes(index * 30L).toString(),
                         true))
@@ -386,16 +419,19 @@ class LineReservationConversationTest {
                 "reservio.action=select_date&date=2026-06-29"
         );
 
-        assertThat(reply.flexContents().toString()).contains("重新開始", "取消", "09:00");
+        assertThat(reply.flexContents().toString())
+                .contains("重新開始", "取消", "09:00", "20:30")
+                .doesNotContain("21:00");
         assertThat(buttonFor(reply, "reservio.action=select_time&time=09:00"))
                 .containsEntry("style", "secondary")
-                .doesNotContainKey("color");
+                .containsEntry("flex", 1)
+                .containsEntry("color", "#EEF5EF");
         assertThat(buttonFor(reply, "reservio.action=restart"))
-                .containsEntry("style", "primary")
-                .containsEntry("color", "#5F7185");
+                .containsEntry("style", "link")
+                .containsEntry("color", "#004C37");
         assertThat(buttonFor(reply, "reservio.action=cancel"))
-                .containsEntry("style", "primary")
-                .containsEntry("color", "#9A5F5F");
+                .containsEntry("style", "link")
+                .containsEntry("color", "#B43C34");
     }
 
     @Test
@@ -447,22 +483,23 @@ class LineReservationConversationTest {
     }
 
     @Test
-    void confirmationFlexUsesSemanticControlButtonColors() {
+    void confirmationFlexUsesSemanticControlButtonColors() throws Exception {
         LineConversation existing = completedInputConversation();
         when(conversationRepo.findByBusinessIdAndLineUserId(8L, "line-user"))
                 .thenReturn(Optional.of(existing));
 
         LineReplyMessage reply = conversationService.handle(channel, "line-user", "無效操作");
 
+        writePreview("line-confirmation", reply);
         assertThat(buttonFor(reply, "reservio.action=confirm_reservation"))
                 .containsEntry("style", "primary")
-                .containsEntry("color", "#557A5C");
+                .containsEntry("color", "#004C37");
         assertThat(buttonFor(reply, "reservio.action=restart"))
-                .containsEntry("style", "primary")
-                .containsEntry("color", "#5F7185");
+                .containsEntry("style", "link")
+                .containsEntry("color", "#004C37");
         assertThat(buttonFor(reply, "reservio.action=cancel"))
-                .containsEntry("style", "primary")
-                .containsEntry("color", "#9A5F5F");
+                .containsEntry("style", "link")
+                .containsEntry("color", "#B43C34");
     }
 
     @Test
@@ -627,15 +664,16 @@ class LineReservationConversationTest {
                 "reservio.action=my_reservations"
         );
 
+        writePreview("line-my-reservations", reply);
         assertThat(reply.text()).isEqualTo("我的預約");
         assertThat(reply.flexContents().toString())
                 .contains("剪髮", "日期：2026-06-29", "時間：10:00", "狀態：待確認")
                 .contains("染髮", "日期：2026-06-30", "時間：14:05", "狀態：已確認")
                 .doesNotContain("text=我的預約", "項目：");
         assertThat(buttonFor(reply, "reservio.action=cancel_reservation&reservationId=99"))
-                .containsEntry("style", "primary")
+                .containsEntry("style", "link")
                 .containsEntry("height", "sm")
-                .containsEntry("color", "#9A5F5F");
+                .containsEntry("color", "#B43C34");
         Files.createDirectories(Path.of("target"));
         Files.writeString(
                 Path.of("target/mac-7-reservation-cards-flex.json"),
@@ -927,6 +965,7 @@ class LineReservationConversationTest {
     }
 
     private LineReplyMessage calendarReply(Instant instant) {
+        Clock calendarClock = Clock.fixed(instant, ZoneId.of("Asia/Taipei"));
         conversationService = new LineReservationConversation(
                 conversationRepo,
                 serviceItemRepo,
@@ -939,9 +978,11 @@ class LineReservationConversationTest {
                 richMenuService,
                 new LineMessagingProperties("ignored", "https://www.reserv-io.com"),
                 new LineMessageFactory(),
-                Clock.fixed(instant, ZoneId.of("Asia/Taipei"))
+                calendarClock
         );
         LineConversation existing = conversation(LineConversationState.SELECTING_SERVICE);
+        existing.setUpdatedAt(LocalDateTime.now(calendarClock));
+        existing.setExpiresAt(LocalDateTime.now(calendarClock).plusMinutes(30));
         when(conversationRepo.findByBusinessIdAndLineUserId(8L, "line-user"))
                 .thenReturn(Optional.of(existing));
         when(serviceItemRepo.findById(20L)).thenReturn(Optional.of(haircut));
@@ -982,6 +1023,15 @@ class LineReservationConversationTest {
                 .orElseThrow();
     }
 
+    private void writePreview(String name, LineReplyMessage reply) throws Exception {
+        String directory = System.getProperty("reservio.preview.dir");
+        if (directory != null) {
+            Path path = Files.createDirectories(Path.of(directory)).resolve(name + ".json");
+            new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(path.toFile(), Map.of(
+                    "type", "flex", "altText", reply.text(), "contents", reply.flexContents()));
+        }
+    }
+
     private Map<String, Object> buttonFor(LineReplyMessage reply, String postbackData) {
         return findButton(reply.flexContents(), postbackData).orElseThrow();
     }
@@ -990,8 +1040,7 @@ class LineReservationConversationTest {
     private Optional<Map<String, Object>> findButton(Object node, String postbackData) {
         if (node instanceof Map<?, ?> map) {
             Object actionValue = map.get("action");
-            if ("button".equals(map.get("type"))
-                    && actionValue instanceof Map<?, ?> action
+            if (actionValue instanceof Map<?, ?> action
                     && postbackData.equals(action.get("data"))) {
                 return Optional.of((Map<String, Object>) map);
             }

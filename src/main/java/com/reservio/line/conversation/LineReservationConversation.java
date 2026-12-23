@@ -52,11 +52,16 @@ public class LineReservationConversation {
     private static final String RESTART = "重新開始";
     private static final String CANCEL = "取消";
     private static final String CONFIRM = "確認";
-    private static final String CONFIRM_BUTTON_COLOR = "#557A5C";
-    private static final String RESTART_BUTTON_COLOR = "#5F7185";
-    private static final String CANCEL_BUTTON_COLOR = "#9A5F5F";
-    private static final String PRIMARY_TEXT_COLOR = "#222222";
-    private static final String SECONDARY_TEXT_COLOR = "#444444";
+    // Match the booking flow and customer reservation surfaces in frontend/src/styles.css.
+    private static final String GREEN = "#004C37";
+    private static final String HEADING_COLOR = "#003D2D";
+    private static final String INK = "#18251F";
+    private static final String MUTED = "#68726C";
+    private static final String SURFACE = "#FFFEFD";
+    private static final String SOFT_GREEN = "#EEF5EF";
+    private static final String DESTRUCTIVE_COLOR = "#B43C34";
+    private static final String PENDING_COLOR = "#875A2B";
+    private static final String CONFIRMED_COLOR = "#0B663E";
     private static final String REGULAR_WEIGHT = "regular";
     private static final String CONTENTS_KEY = "contents";
     private static final String SPACING_KEY = "spacing";
@@ -283,24 +288,41 @@ public class LineReservationConversation {
 
     private LineReplyMessage serviceSelectionFlex(List<ServiceItem> services) {
         List<Map<String, Object>> contents = new ArrayList<>();
-        contents.add(text("想預約什麼項目？", "lg", "bold", PRIMARY_TEXT_COLOR));
-        contents.add(text("請點選下方服務項目。", "sm", REGULAR_WEIGHT, "#666666"));
+        contents.add(text("想預約什麼項目？", "lg", "bold", HEADING_COLOR));
+        contents.add(text("請點選下方服務項目。", "sm", REGULAR_WEIGHT, MUTED));
         services.stream()
                 .limit(12)
-                .forEach(service -> contents.add(button(
-                        service.getName(),
-                        "reservio.action=select_service&serviceItemId=" + service.getId()
-                )));
-        contents.add(controlButton(CANCEL, CANCEL_ACTION, CANCEL_BUTTON_COLOR));
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", "box");
-        body.put(LAYOUT_KEY, VERTICAL_LAYOUT);
-        body.put(SPACING_KEY, "md");
-        body.put(CONTENTS_KEY, contents);
-        return messageFactory.flex("想預約什麼項目？", Map.of(
-                "type", BUBBLE_TYPE,
-                "body", body
-        ));
+                .forEach(service -> contents.add(serviceOption(service)));
+        contents.add(controlButton(CANCEL, CANCEL_ACTION, "link", DESTRUCTIVE_COLOR));
+        return messageFactory.flex("想預約什麼項目？", bookingBubble(contents));
+    }
+
+    private Map<String, Object> serviceOption(ServiceItem service) {
+        String name = service.getName();
+        return Map.of(
+                "type", "box",
+                LAYOUT_KEY, VERTICAL_LAYOUT,
+                "paddingAll", "12px",
+                "cornerRadius", "7px",
+                "borderWidth", "1px",
+                "borderColor", "#D9D5CE",
+                "backgroundColor", "#FFFFFF",
+                CONTENTS_KEY, List.of(text(name, "sm", "bold", HEADING_COLOR)),
+                ACTION_KEY, Map.of(
+                        "type", POSTBACK_TYPE,
+                        LABEL_KEY, limitActionText(name, 40),
+                        "data", "reservio.action=select_service&serviceItemId=" + service.getId(),
+                        DISPLAY_TEXT_KEY, limitActionText(name, 300)
+                )
+        );
+    }
+
+    private String limitActionText(String value, int limit) {
+        if (value.length() <= limit) {
+            return value;
+        }
+        int end = Character.isHighSurrogate(value.charAt(limit - 1)) ? limit - 1 : limit;
+        return value.substring(0, end);
     }
 
     private LineReplyMessage selectService(LineConversation conversation, String input) {
@@ -351,7 +373,7 @@ public class LineReservationConversation {
             Long businessId) {
         List<Map<String, Object>> contents = new ArrayList<>();
         contents.add(text(month.getYear() + "年" + month.getMonthValue() + "月",
-                "lg", "bold", PRIMARY_TEXT_COLOR));
+                "lg", "bold", HEADING_COLOR));
         contents.add(weekdayRow());
         LocalDate first = month.atDay(1);
         int leadingBlanks = first.getDayOfWeek().getValue() % 7;
@@ -387,6 +409,7 @@ public class LineReservationConversation {
         body.put(LAYOUT_KEY, VERTICAL_LAYOUT);
         body.put(SPACING_KEY, "xs");
         body.put("paddingAll", "12px");
+        body.put("backgroundColor", SURFACE);
         body.put(CONTENTS_KEY, contents);
         return Map.of(
                 "type", BUBBLE_TYPE,
@@ -403,7 +426,7 @@ public class LineReservationConversation {
     }
 
     private Map<String, Object> weekday(String label) {
-        return calendarCell(calendarText(label, "sm", "bold", "#666666"));
+        return calendarCell(calendarText(label, "sm", "bold", MUTED));
     }
 
     private Map<String, Object> row(List<Map<String, Object>> cells) {
@@ -418,8 +441,7 @@ public class LineReservationConversation {
     private Map<String, Object> emptyDateCell() {
         return calendarCell(Map.of(
                 "type", "text",
-                "text", " ",
-                "size", "md"
+                "text", " "
         ));
     }
 
@@ -441,7 +463,10 @@ public class LineReservationConversation {
         Map<String, Object> label = new LinkedHashMap<>();
         label.put("type", "text");
         label.put("text", value);
-        label.put("size", size);
+        // Omit LINE’s default size on date cells to stay within the carousel payload limit.
+        if (!"md".equals(size)) {
+            label.put("size", size);
+        }
         if (!REGULAR_WEIGHT.equals(weight)) {
             label.put("weight", weight);
         }
@@ -465,8 +490,8 @@ public class LineReservationConversation {
         Map<String, Object> cell = calendarCell(calendarText(
                 String.valueOf(date.getDayOfMonth()),
                 "md",
-                REGULAR_WEIGHT,
-                selectable ? "#1DB446" : "#C8C8C8"
+                selectable ? "bold" : REGULAR_WEIGHT,
+                selectable ? GREEN : MUTED
         ));
         if (selectable) {
             cell.put(ACTION_KEY, Map.of(
@@ -507,44 +532,43 @@ public class LineReservationConversation {
 
     private LineReplyMessage timeSelectionFlex(List<String> availableTimes) {
         List<Map<String, Object>> contents = new ArrayList<>();
-        contents.add(text("請選擇可預約時段。", "lg", "bold", PRIMARY_TEXT_COLOR));
-        availableTimes.stream()
+        contents.add(text("請選擇可預約時段。", "lg", "bold", HEADING_COLOR));
+        List<Map<String, Object>> slots = availableTimes.stream()
                 .limit(24)
-                .forEach(time -> contents.add(button(
-                        time,
-                        "reservio.action=select_time&time=" + time
-                )));
-        contents.add(controlButton(RESTART, "reservio.action=restart", RESTART_BUTTON_COLOR));
-        contents.add(controlButton(CANCEL, CANCEL_ACTION, CANCEL_BUTTON_COLOR));
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", "box");
-        body.put(LAYOUT_KEY, VERTICAL_LAYOUT);
-        body.put(SPACING_KEY, "md");
-        body.put(CONTENTS_KEY, contents);
-        return messageFactory.flex("請選擇可預約時段。", Map.of(
-                "type", BUBBLE_TYPE,
-                "body", body
-        ));
+                .map(time -> slotButton(time, "reservio.action=select_time&time=" + time))
+                .toList();
+        for (int i = 0; i < slots.size(); i += 2) {
+            contents.add(Map.of(
+                    "type", "box",
+                    LAYOUT_KEY, "horizontal",
+                    SPACING_KEY, "sm",
+                    CONTENTS_KEY, slots.subList(i, Math.min(i + 2, slots.size()))
+            ));
+        }
+        contents.add(controlButton(RESTART, "reservio.action=restart", "link", GREEN));
+        contents.add(controlButton(CANCEL, CANCEL_ACTION, "link", DESTRUCTIVE_COLOR));
+        return messageFactory.flex("請選擇可預約時段。", bookingBubble(contents));
     }
 
     private LineReplyMessage confirmationFlex(String summary) {
         List<Map<String, Object>> contents = new ArrayList<>();
-        contents.add(text("確認預約", "lg", "bold", PRIMARY_TEXT_COLOR));
-        for (String line : summary.lines().toList()) {
-            contents.add(text(line, "sm", REGULAR_WEIGHT, SECONDARY_TEXT_COLOR));
-        }
-        contents.add(controlButton(CONFIRM, "reservio.action=confirm_reservation", CONFIRM_BUTTON_COLOR));
-        contents.add(controlButton(RESTART, "reservio.action=restart", RESTART_BUTTON_COLOR));
-        contents.add(controlButton(CANCEL, CANCEL_ACTION, CANCEL_BUTTON_COLOR));
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", "box");
-        body.put(LAYOUT_KEY, VERTICAL_LAYOUT);
-        body.put(SPACING_KEY, "md");
-        body.put(CONTENTS_KEY, contents);
-        return messageFactory.flex("確認預約", Map.of(
-                "type", BUBBLE_TYPE,
-                "body", body
+        contents.add(text("確認預約", "lg", "bold", HEADING_COLOR));
+        List<Map<String, Object>> details = summary.lines()
+                .map(line -> text(line, "sm", REGULAR_WEIGHT, INK))
+                .toList();
+        contents.add(Map.of(
+                "type", "box",
+                LAYOUT_KEY, VERTICAL_LAYOUT,
+                SPACING_KEY, "sm",
+                "paddingAll", "12px",
+                "cornerRadius", "7px",
+                "backgroundColor", "#F4F8F4",
+                CONTENTS_KEY, details
         ));
+        contents.add(controlButton(CONFIRM, "reservio.action=confirm_reservation", "primary", GREEN));
+        contents.add(controlButton(RESTART, "reservio.action=restart", "link", GREEN));
+        contents.add(controlButton(CANCEL, CANCEL_ACTION, "link", DESTRUCTIVE_COLOR));
+        return messageFactory.flex("確認預約", bookingBubble(contents));
     }
 
     private LineReplyMessage myReservations(
@@ -614,24 +638,27 @@ public class LineReservationConversation {
 
     private Map<String, Object> reservationBubble(Reservation reservation) {
         List<Map<String, Object>> contents = new ArrayList<>();
-        contents.add(text(reservationTitle(reservation), "lg", "bold", PRIMARY_TEXT_COLOR));
+        contents.add(text(reservationTitle(reservation), "lg", "bold", HEADING_COLOR));
         contents.add(text("日期：" + reservation.getReservationDate(),
-                "sm", REGULAR_WEIGHT, SECONDARY_TEXT_COLOR));
+                "sm", REGULAR_WEIGHT, INK));
         contents.add(text("時間：" + reservation.getStartTime().format(RESERVATION_TIME_FORMAT),
-                "sm", REGULAR_WEIGHT, SECONDARY_TEXT_COLOR));
+                "sm", REGULAR_WEIGHT, INK));
         contents.add(text("狀態：" + reservationStatusLabel(reservation.getStatus()),
-                "sm", REGULAR_WEIGHT, SECONDARY_TEXT_COLOR));
+                "sm", "bold", reservationStatusColor(reservation.getStatus())));
         contents.add(controlButton(
                 "取消預約",
                 "reservio.action=cancel_reservation&reservationId=" + reservation.getId(),
-                CANCEL_BUTTON_COLOR
+                "link", DESTRUCTIVE_COLOR
         ));
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", "box");
-        body.put(LAYOUT_KEY, VERTICAL_LAYOUT);
-        body.put(SPACING_KEY, "md");
-        body.put(CONTENTS_KEY, contents);
-        return Map.of("type", BUBBLE_TYPE, "body", body);
+        return bookingBubble(contents);
+    }
+
+    private String reservationStatusColor(ReservationStatus status) {
+        return switch (status) {
+            case PENDING -> PENDING_COLOR;
+            case CONFIRMED -> CONFIRMED_COLOR;
+            default -> INK;
+        };
     }
 
     private String reservationTitle(Reservation reservation) {
@@ -904,6 +931,17 @@ public class LineReservationConversation {
                 .toList();
     }
 
+    private Map<String, Object> bookingBubble(List<Map<String, Object>> contents) {
+        return Map.of("type", BUBBLE_TYPE, "body", Map.of(
+                "type", "box",
+                LAYOUT_KEY, VERTICAL_LAYOUT,
+                SPACING_KEY, "md",
+                "paddingAll", "16px",
+                "backgroundColor", SURFACE,
+                CONTENTS_KEY, contents
+        ));
+    }
+
     private Map<String, Object> text(String text, String size, String weight, String color) {
         Map<String, Object> node = new LinkedHashMap<>();
         node.put("type", "text");
@@ -912,29 +950,24 @@ public class LineReservationConversation {
         node.put("weight", weight);
         node.put(COLOR_KEY, color);
         node.put("wrap", true);
+        node.put("scaling", true);
         return node;
     }
 
-    private Map<String, Object> button(String label, String data) {
-        return Map.of(
-                "type", "button",
-                "style", "secondary",
-                "height", "sm",
-                ACTION_KEY, Map.of(
-                        "type", POSTBACK_TYPE,
-                        LABEL_KEY, label,
-                        "data", data,
-                        DISPLAY_TEXT_KEY, label
-                )
-        );
+    private Map<String, Object> slotButton(String label, String data) {
+        Map<String, Object> slot = new LinkedHashMap<>(controlButton(label, data, "secondary", SOFT_GREEN));
+        slot.put("flex", 1);
+        return slot;
     }
 
-    private Map<String, Object> controlButton(String label, String data, String color) {
+    private Map<String, Object> controlButton(String label, String data, String style, String color) {
         return Map.of(
                 "type", "button",
-                "style", "primary",
+                "style", style,
                 "height", "sm",
                 COLOR_KEY, color,
+                "scaling", true,
+                "adjustMode", "shrink-to-fit",
                 ACTION_KEY, Map.of(
                         "type", POSTBACK_TYPE,
                         LABEL_KEY, label,

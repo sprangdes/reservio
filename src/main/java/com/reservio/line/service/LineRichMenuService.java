@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import javax.imageio.ImageIO;
 import java.awt.*;
+import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -25,7 +26,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 @Service
 public class LineRichMenuService {
@@ -38,8 +40,22 @@ public class LineRichMenuService {
 
     private static final int WIDTH = 2500;
     private static final int HEIGHT = 843;
-    private static final int FONT_SIZE = 100;
-    private static final int ICON_SIZE = 170;
+    private static final int PRIMARY_LABEL_SIZE = 124;
+    private static final int SECONDARY_LABEL_SIZE = 112;
+    private static final int CARD_INSET = 30;
+    private static final int CARD_TOP = 54;
+    private static final int BADGE_SIZE = 252;
+    private static final int ICON_CENTER_Y = 319;
+    private static final int LABEL_CENTER_Y = 566;
+
+    // Use the booking flow and account-link colors in frontend/src/styles.css.
+    private static final int CANVAS = 0xFAF9F6;
+    private static final int SURFACE = 0xFFFEFD;
+    private static final int BORDER = 0xDFDBD3;
+    private static final int PRIMARY = 0x004C37;
+    private static final int PRIMARY_BADGE = 0x0B663E;
+    private static final int SOFT_GREEN = 0xEEF5EF;
+    private static final int INK = 0x003D2D;
     private static final String WIDTH_KEY = "width";
     private static final String HEIGHT_KEY = "height";
     private static final ZoneId TAIPEI_ZONE_ID = ZoneId.of("Asia/Taipei");
@@ -130,7 +146,7 @@ public class LineRichMenuService {
             messagingClient.uploadRichMenuImage(
                     channel,
                     newUnlinkedRichMenuId,
-                    renderRichMenuImage(UNLINKED_DISPLAY_LABELS)
+                    renderRichMenuImage(UNLINKED_DISPLAY_LABELS, false)
             );
             newLinkedRichMenuId = messagingClient.createRichMenu(
                     channel,
@@ -139,7 +155,7 @@ public class LineRichMenuService {
             messagingClient.uploadRichMenuImage(
                     channel,
                     newLinkedRichMenuId,
-                    renderRichMenuImage(LINKED_DISPLAY_LABELS)
+                    renderRichMenuImage(LINKED_DISPLAY_LABELS, true)
             );
             messagingClient.setDefaultRichMenu(channel, newUnlinkedRichMenuId);
             for (var customer : customerRepo.findAllByBusinessIdAndLinkedUserIsNotNull(
@@ -249,67 +265,37 @@ public class LineRichMenuService {
         );
     }
 
-    static String preferredFontFamily(Set<String> availableFamilies) {
+    static String preferredFontFamily(Set<String> availableFamilies, Predicate<String> supportsLabels) {
         return PREFERRED_FONT_FAMILIES.stream()
                 .filter(availableFamilies::contains)
+                .filter(supportsLabels)
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException(
-                        "Rich Menu 圖片產生失敗：執行環境缺少可用的中文字型"));
+                        "Rich Menu 圖片產生失敗：執行環境缺少可顯示選單文字的中文字型"));
     }
 
-    private byte[] renderRichMenuImage(List<String> displayLabels) {
+    private byte[] renderRichMenuImage(List<String> labels, boolean linked) {
         System.setProperty("java.awt.headless", "true");
+        Set<String> availableFamilies = Set.copyOf(Arrays.asList(GraphicsEnvironment
+                .getLocalGraphicsEnvironment().getAvailableFontFamilyNames()));
+        String family = preferredFontFamily(availableFamilies, candidate -> {
+            Font font = new Font(candidate, Font.BOLD, SECONDARY_LABEL_SIZE);
+            return labels.stream().allMatch(label -> font.canDisplayUpTo(label) == -1);
+        });
+
         BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
         Graphics2D graphics = image.createGraphics();
         try {
-            graphics.setRenderingHint(
-                    RenderingHints.KEY_ANTIALIASING,
-                    RenderingHints.VALUE_ANTIALIAS_ON
-            );
-            Color[] colors = {
-                    new Color(34, 166, 91),
-                    new Color(230, 236, 240),
-                    new Color(230, 236, 240)
-            };
-            Color[] foregrounds = {
-                    Color.WHITE,
-                    new Color(80, 92, 101),
-                    new Color(80, 92, 101)
-            };
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            graphics.setColor(new Color(CANVAS));
+            graphics.fillRect(0, 0, WIDTH, HEIGHT);
+
             int third = WIDTH / 3;
-            Set<String> availableFamilies = Arrays.stream(
-                            GraphicsEnvironment.getLocalGraphicsEnvironment()
-                                    .getAvailableFontFamilyNames())
-                    .collect(Collectors.toSet());
-            Font font = new Font(
-                    preferredFontFamily(availableFamilies),
-                    Font.BOLD,
-                    FONT_SIZE
-            );
-            displayLabels.forEach(label -> {
-                if (font.canDisplayUpTo(label) != -1) {
-                    throw new IllegalStateException(
-                            "Rich Menu 圖片產生失敗：中文字型無法顯示選單文字");
-                }
-            });
-            graphics.setFont(font);
-            for (int index = 0; index < 3; index++) {
-                int x = index * third;
-                int width = index == 2 ? WIDTH - x : third;
-                drawMenuItem(
-                        graphics,
-                        x,
-                        width,
-                        colors[index],
-                        foregrounds[index],
-                        displayLabels.get(index),
-                        index
-                );
-                if (index > 0) {
-                    graphics.setColor(new Color(210, 219, 226));
-                    graphics.fillRect(x, 0, 4, HEIGHT);
-                }
-            }
+            drawMenuItem(graphics, 0, third, labels.get(0), family, true, LineRichMenuService::drawCalendarPlus);
+            drawMenuItem(graphics, third, third, labels.get(1), family, false, LineRichMenuService::drawAppointmentList);
+            drawMenuItem(graphics, third * 2, WIDTH - third * 2, labels.get(2), family, false,
+                    linked ? LineRichMenuService::drawProfileCard : LineRichMenuService::drawAccountLink);
         } finally {
             graphics.dispose();
         }
@@ -321,68 +307,79 @@ public class LineRichMenuService {
         }
     }
 
-    private void drawMenuItem(
-            Graphics2D graphics,
-            int x,
-            int width,
-            Color background,
-            Color foreground,
-            String label,
-            int iconIndex) {
-        graphics.setColor(background);
-        graphics.fillRect(x, 0, width, HEIGHT);
-        graphics.setColor(foreground);
-        graphics.setStroke(new BasicStroke(18, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+    private void drawMenuItem(Graphics2D graphics, int x, int width, String label, String family,
+                              boolean primary, Consumer<Graphics2D> drawIcon) {
+        int cardX = x + CARD_INSET;
+        int cardWidth = width - 2 * CARD_INSET;
+        int cardHeight = HEIGHT - 2 * CARD_TOP;
         int centerX = x + width / 2;
-        int iconTop = 185;
-        switch (iconIndex) {
-            case 0 -> drawCalendarPlusIcon(graphics, centerX, iconTop);
-            case 1 -> drawListClockIcon(graphics, centerX, iconTop);
-            case 2 -> drawSearchClockIcon(graphics, centerX, iconTop);
-            default -> throw new IllegalArgumentException("Unknown rich menu icon index: " + iconIndex);
+        graphics.setColor(new Color(primary ? PRIMARY : SURFACE));
+        graphics.fillRoundRect(cardX, CARD_TOP, cardWidth, cardHeight, 96, 96);
+        if (!primary) {
+            graphics.setStroke(new BasicStroke(6));
+            graphics.setColor(new Color(BORDER));
+            graphics.drawRoundRect(cardX, CARD_TOP, cardWidth, cardHeight, 96, 96);
         }
-        graphics.setFont(graphics.getFont().deriveFont(Font.BOLD, FONT_SIZE));
-        FontMetrics metrics = graphics.getFontMetrics();
-        int textX = x + (width - metrics.stringWidth(label)) / 2;
-        int textY = 570 + metrics.getAscent() / 2;
-        graphics.drawString(label, textX, textY);
+
+        graphics.setColor(new Color(primary ? PRIMARY_BADGE : SOFT_GREEN));
+        graphics.fillOval(centerX - BADGE_SIZE / 2, ICON_CENTER_Y - BADGE_SIZE / 2, BADGE_SIZE, BADGE_SIZE);
+        graphics.setColor(primary ? Color.WHITE : new Color(INK));
+        Graphics2D icon = (Graphics2D) graphics.create();
+        try {
+            icon.translate(centerX, ICON_CENTER_Y);
+            icon.setStroke(new BasicStroke(15, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            drawIcon.accept(icon);
+        } finally {
+            icon.dispose();
+        }
+
+        Font font = new Font(family, Font.BOLD, primary ? PRIMARY_LABEL_SIZE : SECONDARY_LABEL_SIZE);
+        FontMetrics metrics = graphics.getFontMetrics(font);
+        int maxLabelWidth = cardWidth - 68;
+        int labelWidth = metrics.stringWidth(label);
+        if (labelWidth > maxLabelWidth) {
+            font = font.deriveFont(font.getSize2D() * maxLabelWidth / labelWidth);
+            metrics = graphics.getFontMetrics(font);
+        }
+        var labelBounds = font.createGlyphVector(graphics.getFontRenderContext(), label).getVisualBounds();
+        graphics.setFont(font);
+        graphics.drawString(label, centerX - metrics.stringWidth(label) / 2,
+                (float) (LABEL_CENTER_Y - labelBounds.getCenterY()));
     }
 
-    private void drawCalendarPlusIcon(Graphics2D graphics, int centerX, int top) {
-        int left = centerX - ICON_SIZE / 2;
-        int width = ICON_SIZE;
-        int height = 150;
-        graphics.drawRoundRect(left, top + 22, width, height, 24, 24);
-        graphics.drawLine(left, top + 70, left + width, top + 70);
-        graphics.drawLine(left + 45, top, left + 45, top + 42);
-        graphics.drawLine(left + width - 45, top, left + width - 45, top + 42);
-        graphics.drawLine(centerX - 35, top + 118, centerX + 35, top + 118);
-        graphics.drawLine(centerX, top + 83, centerX, top + 153);
+    private static void drawCalendarPlus(Graphics2D icon) {
+        icon.drawRoundRect(-75, -58, 150, 130, 24, 24);
+        icon.drawLine(-75, -19, 75, -19);
+        icon.drawLine(-43, -74, -43, -42);
+        icon.drawLine(43, -74, 43, -42);
+        icon.drawLine(-27, 26, 27, 26);
+        icon.drawLine(0, -1, 0, 53);
     }
 
-    private void drawListClockIcon(Graphics2D graphics, int centerX, int top) {
-        int left = centerX - ICON_SIZE / 2;
-        graphics.drawRoundRect(left, top + 5, ICON_SIZE, 155, 24, 24);
-        graphics.drawLine(left + 42, top + 48, left + 92, top + 48);
-        graphics.drawLine(left + 42, top + 86, left + 92, top + 86);
-        graphics.drawLine(left + 42, top + 124, left + 82, top + 124);
-        int clockCenterX = centerX + 42;
-        int clockCenterY = top + 105;
-        graphics.drawOval(clockCenterX - 42, clockCenterY - 42, 84, 84);
-        graphics.drawLine(clockCenterX, clockCenterY, clockCenterX, clockCenterY - 25);
-        graphics.drawLine(clockCenterX, clockCenterY, clockCenterX + 23, clockCenterY + 12);
+    private static void drawAppointmentList(Graphics2D icon) {
+        icon.drawRoundRect(-69, -72, 138, 144, 23, 23);
+        icon.drawLine(-37, -34, 37, -34);
+        icon.drawLine(-37, -2, 37, -2);
+        Path2D check = new Path2D.Double();
+        check.moveTo(-35, 33);
+        check.lineTo(-20, 48);
+        check.lineTo(8, 20);
+        icon.draw(check);
     }
 
-    private void drawSearchClockIcon(Graphics2D graphics, int centerX, int top) {
-        int glassCenterX = centerX - 22;
-        int glassCenterY = top + 74;
-        graphics.drawOval(glassCenterX - 54, glassCenterY - 54, 108, 108);
-        graphics.drawLine(glassCenterX + 42, glassCenterY + 42, centerX + 82, top + 178);
-        int clockCenterX = centerX + 35;
-        int clockCenterY = top + 82;
-        graphics.drawOval(clockCenterX - 42, clockCenterY - 42, 84, 84);
-        graphics.drawLine(clockCenterX, clockCenterY, clockCenterX, clockCenterY - 24);
-        graphics.drawLine(clockCenterX, clockCenterY, clockCenterX + 20, clockCenterY + 10);
+    private static void drawProfileCard(Graphics2D icon) {
+        icon.drawRoundRect(-79, -56, 158, 112, 24, 24);
+        icon.drawOval(-50, -33, 34, 34);
+        icon.drawArc(-61, 10, 56, 39, 0, 180);
+        icon.drawLine(17, -15, 50, -15);
+        icon.drawLine(17, 16, 50, 16);
+    }
+
+    private static void drawAccountLink(Graphics2D icon) {
+        icon.rotate(-Math.PI / 4);
+        icon.drawRoundRect(-85, -28, 97, 56, 56, 56);
+        icon.drawRoundRect(-12, -28, 97, 56, 56, 56);
+        icon.drawLine(-29, 0, 29, 0);
     }
 
     private LineIntegrationStatusResponse toStatus(

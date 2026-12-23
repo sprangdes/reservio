@@ -21,7 +21,11 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -231,26 +235,51 @@ class LineRichMenuServiceTest {
     }
 
     @Test
-    void renderedRichMenuImageContainsLargeIconLabels() throws IOException {
+    void rendersBothLegibleMenusThroughProvisioning() throws IOException {
         stubDualMenuCreation("richmenu-new", "richmenu-linked");
-        ArgumentCaptor<byte[]> imageCaptor = ArgumentCaptor.forClass(byte[].class);
+        ArgumentCaptor<byte[]> unlinkedPng = ArgumentCaptor.forClass(byte[].class);
+        ArgumentCaptor<byte[]> linkedPng = ArgumentCaptor.forClass(byte[].class);
 
         service.provisionRichMenu();
 
         verify(messagingClient).uploadRichMenuImage(
                 org.mockito.ArgumentMatchers.eq(channel),
                 org.mockito.ArgumentMatchers.eq("richmenu-new"),
-                imageCaptor.capture()
+                unlinkedPng.capture()
         );
-        BufferedImage image = ImageIO.read(new ByteArrayInputStream(imageCaptor.getValue()));
+        verify(messagingClient).uploadRichMenuImage(
+                org.mockito.ArgumentMatchers.eq(channel),
+                org.mockito.ArgumentMatchers.eq("richmenu-linked"),
+                linkedPng.capture()
+        );
+        BufferedImage unlinked = checkRenderedMenu(unlinkedPng.getValue());
+        BufferedImage linked = checkRenderedMenu(linkedPng.getValue());
+        assertThat(linked.getRGB(2035, 235, 166, 168, null, 0, 166))
+                .isNotEqualTo(unlinked.getRGB(2035, 235, 166, 168, null, 0, 166));
+
+        String directory = System.getProperty("reservio.rich-menu.preview.dir");
+        if (directory != null) {
+            Path path = Files.createDirectories(Path.of(directory));
+            Files.write(path.resolve("unlinked.png"), unlinkedPng.getValue());
+            Files.write(path.resolve("linked.png"), linkedPng.getValue());
+        }
+    }
+
+    private BufferedImage checkRenderedMenu(byte[] png) throws IOException {
+        assertThat(png.length).isLessThan(1_000_000);
+        BufferedImage image = ImageIO.read(new ByteArrayInputStream(png));
         assertThat(image.getWidth()).isEqualTo(2500);
         assertThat(image.getHeight()).isEqualTo(843);
-        assertThat(countNearWhitePixels(image, 370, 190, 460, 340))
-                .isGreaterThan(80);
-        assertThat(countDarkPixels(image, 1200, 190, 1290, 340))
-                .isGreaterThan(80);
-        assertThat(countDarkPixels(image, 2035, 190, 2125, 340))
-                .isGreaterThan(80);
+        assertThat(image.getRGB(10, 100) & 0xFFFFFF).isEqualTo(0xFAF9F6);
+        assertThat(image.getRGB(150, 150) & 0xFFFFFF).isEqualTo(0x004C37);
+        assertThat(image.getRGB(950, 150) & 0xFFFFFF).isEqualTo(0xFFFEFD);
+        assertThat(countNearWhitePixels(image, 330, 230, 502, 402)).isGreaterThan(500);
+        assertThat(countNearWhitePixels(image, 120, 500, 710, 640)).isGreaterThan(500);
+        for (int centerX : List.of(1249, 2083)) {
+            assertThat(countDarkPixels(image, centerX - 90, 230, centerX + 90, 402)).isGreaterThan(500);
+            assertThat(countDarkPixels(image, centerX - 360, 500, centerX + 360, 640)).isGreaterThan(500);
+        }
+        return image;
     }
 
     @Test
@@ -292,6 +321,17 @@ class LineRichMenuServiceTest {
                                 "https://www.reserv-io.com/profile").get("areas");
 
         assertThat(unlinkedAreas).hasSize(3);
+        assertThat(linkedAreas).hasSize(3);
+        var bounds = List.of(
+                Map.of("x", 0, "y", 0, "width", 833, "height", 843),
+                Map.of("x", 833, "y", 0, "width", 833, "height", 843),
+                Map.of("x", 1666, "y", 0, "width", 834, "height", 843)
+        );
+        assertThat(unlinkedAreas.stream().map(area -> area.get("bounds")).toList())
+                .containsExactlyElementsOf(bounds);
+        assertThat(linkedAreas.stream().map(area -> area.get("bounds")).toList())
+                .containsExactlyElementsOf(bounds);
+        assertThat(linkedAreas.subList(0, 2)).isEqualTo(unlinkedAreas.subList(0, 2));
         assertThat(unlinkedAreas.stream()
                 .map(area -> String.valueOf(
                         ((java.util.Map<?, ?>) area.get("action")).get("data")))
@@ -315,14 +355,21 @@ class LineRichMenuServiceTest {
     @Test
     void prefersNotoTraditionalChineseFontWhenAvailable() {
         assertThat(LineRichMenuService.preferredFontFamily(
-                Set.of("Dialog", "PingFang TC", "Noto Sans CJK TC")))
+                Set.of("Dialog", "PingFang TC", "Noto Sans CJK TC"), family -> true))
                 .isEqualTo("Noto Sans CJK TC");
+    }
+
+    @Test
+    void fallsBackWhenPreferredFontCannotDisplayAllLabels() {
+        assertThat(LineRichMenuService.preferredFontFamily(
+                Set.of("PingFang TC", "Noto Sans CJK TC"), "PingFang TC"::equals))
+                .isEqualTo("PingFang TC");
     }
 
     @Test
     void rejectsRuntimeWithoutSupportedChineseFont() {
         Set<String> availableFamilies = Set.of("Dialog");
-        assertThatThrownBy(() -> LineRichMenuService.preferredFontFamily(availableFamilies))
+        assertThatThrownBy(() -> LineRichMenuService.preferredFontFamily(availableFamilies, family -> true))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("中文字型");
     }

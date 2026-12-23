@@ -60,16 +60,29 @@ public class LineMessagingClient {
             );
         } else if (replyMessage.actionUri() != null && !replyMessage.actionUri().isBlank()) {
             message = Map.of(
-                    "type", "template",
+                    "type", "flex",
                     "altText", replyMessage.text(),
-                    "template", Map.of(
-                            "type", "buttons",
-                            "text", replyMessage.text(),
-                            "actions", List.of(Map.of(
-                                    "type", "uri",
-                                    "label", replyMessage.actionLabel(),
-                                    "uri", replyMessage.actionUri()
-                            ))
+                    "contents", Map.of(
+                            "type", "bubble",
+                            "body", Map.of(
+                                    "type", "box",
+                                    "layout", "vertical",
+                                    "paddingAll", "16px",
+                                    "spacing", "md",
+                                    "backgroundColor", "#FFFEFD",
+                                    "contents", List.of(
+                                            Map.of("type", "text", "text", replyMessage.text(),
+                                                    "size", "sm", "weight", "bold", "color", "#003D2D",
+                                                    "wrap", true, "scaling", true),
+                                            Map.of("type", "button", "style", "primary", "height", "sm",
+                                                    "color", "#004C37", "scaling", true,
+                                                    "adjustMode", "shrink-to-fit", "action", Map.of(
+                                                            "type", "uri",
+                                                            "label", replyMessage.actionLabel(),
+                                                            "uri", replyMessage.actionUri()
+                                                    ))
+                                    )
+                            )
                     )
             );
         } else {
